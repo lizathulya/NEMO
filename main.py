@@ -1,7 +1,7 @@
 import ollama
-import pyttsx3
 import sounddevice as sd
 import numpy as np
+import subprocess
 
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
@@ -12,9 +12,10 @@ from scipy.signal import resample_poly
 # -----------------------------
 
 MODEL_NAME = "phi4-mini"
-MIC_DEVICE = 12
+
 MIC_SAMPLE_RATE = 48000
 WHISPER_SAMPLE_RATE = 16000
+
 RECORD_SECONDS = 5
 
 
@@ -55,19 +56,19 @@ RUNTIME:
 print("Initializing NEMO...\n")
 
 print("Loading Whisper...")
+
 whisper_model = WhisperModel(
     "base",
     device="cpu",
     compute_type="int8",
 )
+
 print("Whisper loaded.")
 
 print("Initializing voice...")
-tts_engine = pyttsx3.init()
-tts_engine.setProperty("rate", 175)
-tts_engine.setProperty("volume", 1.0)
-print("Voice ready.")
+print("Voice system: Windows Speech Synthesis")
 
+print("Voice ready.")
 print("NEMO is online.\n")
 
 
@@ -88,6 +89,7 @@ messages = [
 # -----------------------------
 
 def listen():
+
     print("\n🎤 Listening...")
 
     recording = sd.rec(
@@ -95,19 +97,53 @@ def listen():
         samplerate=MIC_SAMPLE_RATE,
         channels=1,
         dtype="float32",
-        device=MIC_DEVICE,
     )
 
     sd.wait()
 
     audio = recording.flatten()
 
-    # 48 kHz → 16 kHz
+    # -----------------------------
+    # AUDIO VALIDATION
+    # -----------------------------
+
+    if not np.all(np.isfinite(audio)):
+        print("❌ Invalid audio detected.")
+        return ""
+
+    audio_level = np.max(np.abs(audio))
+
+    print(
+        "Audio level:",
+        audio_level
+    )
+
+    print(
+        "Average level:",
+        np.mean(np.abs(audio))
+    )
+
+    # -----------------------------
+    # CHECK FOR SILENCE
+    # -----------------------------
+
+    if audio_level < 0.001:
+        print("No meaningful audio detected.")
+        return ""
+
+    # -----------------------------
+    # CONVERT 48 kHz → 16 kHz
+    # -----------------------------
+
     audio_16k = resample_poly(
         audio,
         1,
         3,
     ).astype(np.float32)
+
+    # -----------------------------
+    # WHISPER
+    # -----------------------------
 
     segments, info = whisper_model.transcribe(
         audio_16k,
@@ -116,7 +152,8 @@ def listen():
     )
 
     text = " ".join(
-        segment.text for segment in segments
+        segment.text
+        for segment in segments
     ).strip()
 
     return text
@@ -159,9 +196,68 @@ def think(user_input):
 def speak(text):
 
     print(f"\nNEMO: {text}")
+    print("🔊 Speaking...")
 
-    tts_engine.say(text)
-    tts_engine.runAndWait()
+    try:
+
+        # Escape single quotes for PowerShell.
+        safe_text = text.replace(
+            "'",
+            "''",
+        )
+
+        powershell_command = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$speaker = New-Object "
+            "System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$speaker.Speak('{safe_text}'); "
+            "$speaker.Dispose()"
+        )
+
+        subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                powershell_command,
+            ],
+            check=True,
+        )
+
+        print("🔊 Speech finished.")
+
+    except Exception as e:
+
+        print(
+            f"❌ TTS error: {e}"
+        )
+
+
+# -----------------------------
+# SHUTDOWN DETECTION
+# -----------------------------
+
+def is_shutdown_command(text):
+
+    text = text.lower().strip()
+
+    shutdown_phrases = [
+        "quit",
+        "exit",
+        "shutdown",
+        "shut down",
+        "goodbye",
+        "bye",
+        "stop",
+        "stop nemo",
+        "shutdown nemo",
+        "shut down nemo",
+    ]
+
+    return any(
+        phrase in text
+        for phrase in shutdown_phrases
+    )
 
 
 # -----------------------------
@@ -170,32 +266,57 @@ def speak(text):
 
 def main():
 
-    speak("Hello. I am NEMO. I am online.")
+    print("NEMO voice interface ready.")
+    print("Say 'stop', 'bye', or 'shutdown' to exit.\n")
 
     while True:
 
         user_input = listen()
 
         if not user_input:
-            print("I didn't hear anything.")
+
+            print(
+                "I didn't hear anything."
+            )
+
             continue
 
-        print(f"\nYou: {user_input}")
+        print(
+            f"\nYou: {user_input}"
+        )
 
-        # Voice commands for shutting down
-        if user_input.lower() in [
-            "quit",
-            "exit",
-            "shutdown",
-            "goodbye",
-        ]:
-            speak("Shutting down. Goodbye.")
+        # -------------------------
+        # Shutdown
+        # -------------------------
+
+        if is_shutdown_command(user_input):
+
+            speak(
+                "Shutting down. Goodbye."
+            )
+
             break
 
-        reply = think(user_input)
+        # -------------------------
+        # Think
+        # -------------------------
 
-        speak(reply)
+        reply = think(
+            user_input
+        )
 
+        # -------------------------
+        # Speak
+        # -------------------------
+
+        speak(
+            reply
+        )
+
+
+# -----------------------------
+# START NEMO
+# -----------------------------
 
 if __name__ == "__main__":
     main()
