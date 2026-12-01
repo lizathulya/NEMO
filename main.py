@@ -3,13 +3,14 @@ import sounddevice as sd
 import numpy as np
 import subprocess
 
+from datetime import datetime
 from faster_whisper import WhisperModel
 from scipy.signal import resample_poly
 
 
-# -----------------------------
+# ============================================================
 # NEMO CONFIGURATION
-# -----------------------------
+# ============================================================
 
 MODEL_NAME = "phi4-mini"
 
@@ -44,14 +45,21 @@ STYLE:
 - Avoid unnecessary filler.
 - If you don't know something, say so.
 
+TOOLS:
+- Some questions require real-time information from tools.
+- When a tool result is provided, use that result instead of guessing.
+- Never claim that you cannot access real-time information when a tool
+  has provided the required information.
+- Do not invent tool results.
+
 RUNTIME:
 - You are currently running locally through Ollama.
 """
 
 
-# -----------------------------
+# ============================================================
 # INITIALIZE COMPONENTS
-# -----------------------------
+# ============================================================
 
 print("Initializing NEMO...\n")
 
@@ -72,9 +80,9 @@ print("Voice ready.")
 print("NEMO is online.\n")
 
 
-# -----------------------------
+# ============================================================
 # CONVERSATION MEMORY
-# -----------------------------
+# ============================================================
 
 messages = [
     {
@@ -84,9 +92,135 @@ messages = [
 ]
 
 
-# -----------------------------
+# ============================================================
+# CLOCK TOOL
+# ============================================================
+
+def get_current_datetime():
+    """
+    Get the computer's current local date and time.
+    """
+
+    now = datetime.now()
+
+    return {
+        "date": now.strftime("%A, %B %d, %Y"),
+        "time": now.strftime("%I:%M %p").lstrip("0"),
+    }
+
+
+# ============================================================
+# CLOCK INTENT DETECTION
+# ============================================================
+
+def needs_clock_tool(user_input):
+    """
+    Determine whether the user is asking for the current
+    date or time.
+
+    This intentionally uses multiple natural-language patterns
+    because Whisper may transcribe the same request differently.
+    """
+
+    text = user_input.lower().strip()
+
+    # --------------------------------------------------------
+    # Normalize common punctuation
+    # --------------------------------------------------------
+
+    text = text.replace("?", "")
+    text = text.replace(",", "")
+    text = text.replace(".", "")
+
+    # --------------------------------------------------------
+    # TIME PATTERNS
+    # --------------------------------------------------------
+
+    time_patterns = [
+        "what time",
+        "what is the time",
+        "whats the time",
+        "what's the time",
+        "current time",
+        "time right now",
+        "time now",
+        "what time now",
+        "tell me the time",
+        "tell me what time it is",
+        "can you tell me the time",
+        "do you know the time",
+        "do you know what time it is",
+        "know what time it is",
+    ]
+
+    # --------------------------------------------------------
+    # DATE PATTERNS
+    # --------------------------------------------------------
+
+    date_patterns = [
+        "what date",
+        "what is the date",
+        "whats the date",
+        "what's the date",
+        "current date",
+        "today's date",
+        "todays date",
+        "what day is it",
+        "what day is today",
+        "what is today's date",
+        "what is todays date",
+        "tell me the date",
+        "tell me today's date",
+        "tell me todays date",
+        "what date is it",
+    ]
+
+    # --------------------------------------------------------
+    # Check patterns
+    # --------------------------------------------------------
+
+    for pattern in time_patterns:
+
+        if pattern in text:
+            return True
+
+    for pattern in date_patterns:
+
+        if pattern in text:
+            return True
+
+    return False
+
+
+# ============================================================
+# TOOL ROUTER
+# ============================================================
+
+def route_tool(user_input):
+    """
+    Decide whether NEMO should use a tool.
+
+    Returns:
+        A tool result string if a tool is needed.
+        None if no tool is needed.
+    """
+
+    if needs_clock_tool(user_input):
+
+        datetime_result = get_current_datetime()
+
+        return (
+            "CLOCK TOOL RESULT:\n"
+            f"Current local date: {datetime_result['date']}\n"
+            f"Current local time: {datetime_result['time']}"
+        )
+
+    return None
+
+
+# ============================================================
 # SPEECH TO TEXT
-# -----------------------------
+# ============================================================
 
 def listen():
 
@@ -103,15 +237,23 @@ def listen():
 
     audio = recording.flatten()
 
-    # -----------------------------
+    # --------------------------------------------------------
     # AUDIO VALIDATION
-    # -----------------------------
+    # --------------------------------------------------------
 
     if not np.all(np.isfinite(audio)):
+
         print("❌ Invalid audio detected.")
+
         return ""
 
-    audio_level = np.max(np.abs(audio))
+    audio_level = np.max(
+        np.abs(audio)
+    )
+
+    average_level = np.mean(
+        np.abs(audio)
+    )
 
     print(
         "Audio level:",
@@ -120,20 +262,24 @@ def listen():
 
     print(
         "Average level:",
-        np.mean(np.abs(audio))
+        average_level
     )
 
-    # -----------------------------
-    # CHECK FOR SILENCE
-    # -----------------------------
+    # --------------------------------------------------------
+    # SILENCE DETECTION
+    # --------------------------------------------------------
 
     if audio_level < 0.001:
-        print("No meaningful audio detected.")
+
+        print(
+            "No meaningful audio detected."
+        )
+
         return ""
 
-    # -----------------------------
-    # CONVERT 48 kHz → 16 kHz
-    # -----------------------------
+    # --------------------------------------------------------
+    # 48 kHz → 16 kHz
+    # --------------------------------------------------------
 
     audio_16k = resample_poly(
         audio,
@@ -141,9 +287,9 @@ def listen():
         3,
     ).astype(np.float32)
 
-    # -----------------------------
+    # --------------------------------------------------------
     # WHISPER
-    # -----------------------------
+    # --------------------------------------------------------
 
     segments, info = whisper_model.transcribe(
         audio_16k,
@@ -159,11 +305,11 @@ def listen():
     return text
 
 
-# -----------------------------
+# ============================================================
 # NEMO THINKING
-# -----------------------------
+# ============================================================
 
-def think(user_input):
+def think(user_input, tool_result=None):
 
     messages.append(
         {
@@ -172,10 +318,43 @@ def think(user_input):
         }
     )
 
-    response = ollama.chat(
-        model=MODEL_NAME,
-        messages=messages,
-    )
+    # --------------------------------------------------------
+    # Normal conversation
+    # --------------------------------------------------------
+
+    if tool_result is None:
+
+        response = ollama.chat(
+            model=MODEL_NAME,
+            messages=messages,
+        )
+
+    # --------------------------------------------------------
+    # Conversation with tool information
+    # --------------------------------------------------------
+
+    else:
+
+        tool_message = (
+            "A real-time tool was used for this request.\n\n"
+            f"{tool_result}\n\n"
+            "Use this information to answer the user's question.\n"
+            "Do not say that you lack access to real-time information.\n"
+            "Do not mention the internal tool system.\n"
+            "Answer naturally and concisely."
+        )
+
+        tool_messages = messages + [
+            {
+                "role": "system",
+                "content": tool_message,
+            }
+        ]
+
+        response = ollama.chat(
+            model=MODEL_NAME,
+            messages=tool_messages,
+        )
 
     reply = response["message"]["content"]
 
@@ -189,14 +368,19 @@ def think(user_input):
     return reply
 
 
-# -----------------------------
+# ============================================================
 # TEXT TO SPEECH
-# -----------------------------
+# ============================================================
 
 def speak(text):
 
-    print(f"\nNEMO: {text}")
-    print("🔊 Speaking...")
+    print(
+        f"\nNEMO: {text}"
+    )
+
+    print(
+        "🔊 Speaking..."
+    )
 
     try:
 
@@ -224,7 +408,9 @@ def speak(text):
             check=True,
         )
 
-        print("🔊 Speech finished.")
+        print(
+            "🔊 Speech finished."
+        )
 
     except Exception as e:
 
@@ -233,9 +419,9 @@ def speak(text):
         )
 
 
-# -----------------------------
+# ============================================================
 # SHUTDOWN DETECTION
-# -----------------------------
+# ============================================================
 
 def is_shutdown_command(text):
 
@@ -260,14 +446,19 @@ def is_shutdown_command(text):
     )
 
 
-# -----------------------------
+# ============================================================
 # MAIN LOOP
-# -----------------------------
+# ============================================================
 
 def main():
 
-    print("NEMO voice interface ready.")
-    print("Say 'stop', 'bye', or 'shutdown' to exit.\n")
+    print(
+        "NEMO voice interface ready."
+    )
+
+    print(
+        "Say 'stop', 'bye', or 'shutdown' to exit.\n"
+    )
 
     while True:
 
@@ -285,11 +476,13 @@ def main():
             f"\nYou: {user_input}"
         )
 
-        # -------------------------
-        # Shutdown
-        # -------------------------
+        # ----------------------------------------------------
+        # SHUTDOWN
+        # ----------------------------------------------------
 
-        if is_shutdown_command(user_input):
+        if is_shutdown_command(
+            user_input
+        ):
 
             speak(
                 "Shutting down. Goodbye."
@@ -297,26 +490,48 @@ def main():
 
             break
 
-        # -------------------------
-        # Think
-        # -------------------------
+        # ----------------------------------------------------
+        # TOOL ROUTING
+        # ----------------------------------------------------
 
-        reply = think(
+        tool_result = route_tool(
             user_input
         )
 
-        # -------------------------
-        # Speak
-        # -------------------------
+        if tool_result:
+
+            print(
+                "\n🛠️ Tool used: clock"
+            )
+
+            reply = think(
+                user_input,
+                tool_result,
+            )
+
+        else:
+
+            print(
+                "\n🧠 Tool not required. Using NEMO's language model."
+            )
+
+            reply = think(
+                user_input
+            )
+
+        # ----------------------------------------------------
+        # SPEAK
+        # ----------------------------------------------------
 
         speak(
             reply
         )
 
 
-# -----------------------------
+# ============================================================
 # START NEMO
-# -----------------------------
+# ============================================================
 
 if __name__ == "__main__":
+
     main()
