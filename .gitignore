@@ -1,4 +1,24 @@
+# Virtual environment
 .venv/
+venv/
+
+# Python cache
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+
+# Environment / secrets
 .env
+.env.*
+!.env.example
+
+# NEMO personal runtime data
+interface/data/*.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
